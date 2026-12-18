@@ -20,6 +20,7 @@ function initCity(){
       if(!b.i)for(let k=0;k<3;k++)objects.push({x:x+65+k*41,y:b.y+435,type:'fish'})
     }
   }
+  extendCity();
   for(const o of objects){
     const row=Math.floor(o.y/300);
     if(!city.props.has(row))city.props.set(row,[]);
@@ -34,14 +35,19 @@ function initCity(){
       cross:true,v:145,truck:j%3===0,paint:dir>0?'#64b5b4':'#c8943c',give:0})
   }
   for(let [x,w] of roads)for(let dir of [-1,1]){
-    for(let i=0;i< (x===550?40:13);i++){
+    for(let i=0;i<(x===550?26:9);i++){
       const lane=x-dir*(x===550?40:w>300?54:w*.24);
       city.traffic.push({x:lane,lane,y:4250-i*915+(dir<0?-790:0),dir,a:dir>0?Math.PI:0,
-        v:124+(x%43),truck:i%4===2,paint:['#32a699','#ffd369','#86abc8','#785877','#e78243'][i%5],give:0})
+        room:w/2-24-Math.abs(x-lane),v:116+(x%43)+i%3*13,truck:i%4===2,paint:['#32a699','#ffd369','#86abc8','#785877','#e78243'][i%5],give:0})
     }
   }
+  city.traffic.forEach((v,i)=>Object.assign(v,{base:v.a,cruise:v.v,desired:v.v,goal:v.lane,
+    room:v.room||32,next:i%12/120,change:0,spinTime:0}))
 }
 function districtName(){
+  if(car.y>=4500)return car.x<980?'PRADO':car.x>3430?'MASSIFS':car.x<1660?'CORNICHE':'LA GARDE';
+  if(onSteps(car))return 'ESCALIERS';
+  if(car.x<850&&car.y< -5100&&car.y> -8500)return 'VIADUC';
   if(car.y< -18600)return 'AÉROPORT';
   if(inTunnel(car))return 'TUNNEL';
   if(car.y< -4600&&car.x<1400)return 'CÔTE BLEUE';
@@ -49,7 +55,10 @@ function districtName(){
 }
 function inTunnel(p){return p.x<850&&p.y< -9550&&p.y> -11950}
 function districtArt(X,Y){
-  if(X<245&&Y> -5400){
+  if(X<1100&&Y> -5400&&Y<4500){
+    for(let j=-5;j<=4;j++)placeSign(966,j*900+735,'MARCHÉ AUX POISSONS',248)
+  }
+  if(X<245&&Y> -5400&&Y<4500){
     for(let y=Math.floor(Y/700)*700-245;y<Y+710;y+=700){
       box(-285,y+7,520,49,'#17465877');
       for(let k=0;k<13;k++){
@@ -158,7 +167,7 @@ function smash(x,y){
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 function impact(){
   if(time-city.impactAt<.85)return;
-  city.impactAt=time;effect('crash');
+  rig.kick=13;city.impactAt=time;effect('crash');
   const r=city.ride;
   if(r){
     r.hits++;
@@ -181,7 +190,7 @@ function orders(dt){
   const r=city.ride;
   if(!r){
     const job=target();
-    if(city.notice<=0&&distance(job,car)<105&&speed<9){
+    if(!rig.air&&city.notice<=0&&distance(job,car)<105&&speed<9){
       city.ride={job,id:jobs.indexOf(job),dest:job.to||{x:608,y:job.y-910,a:0,band:true,paint:'#e3202c'},
         left:job.limit,hits:0,fast:0};
     }
@@ -198,30 +207,108 @@ function orders(dt){
       b.a=b.a?0:Math.PI;b.x=b.a?490:608
     }
     const lead=(b.y-car.y)*cos(b.a);
-    if(lead>0&&lead<240&&Math.abs(car.x-b.x)<88&&cos(car.a-b.a)>.45)return finish(true)
-  }else if(distance(car,r.dest)<130&&speed<12)finish(true)
+    if(!rig.air&&lead>0&&lead<240&&Math.abs(car.x-b.x)<88&&cos(car.a-b.a)>.45)return finish(true)
+  }else if(!rig.air&&distance(car,r.dest)<130&&speed<12)finish(true)
+}
+// Plan in lane coordinates. Only decisions run at 10 Hz; motion stays at 120 Hz.
+function plan(v){
+  const axis=v.cross?'x':'y',side=v.cross?'y':'x',dir=v.dir;
+  const ahead=o=>(o[axis]-v[axis])*dir;
+  const edge=v.cross?dir:-dir;
+  const lateral=o=>Math.abs(o[side]-v[side]);
+  const dist=ahead(car);
+  let desired=v.cruise,offset=0;
+  if(v.cross){
+    for(let [x] of roads){
+      const gap=(x-v.x)*dir;
+      if(gap>90&&gap<320)desired*=.67
+    }
+  }else if(v.y> -4660){
+    const gap=((90-v.y)*dir%900+900)%900;
+    if(gap>100&&gap<330)desired*=.64
+  }
+  const alert=city.siren||city.flash>0||car.race;
+  if(alert&&dist<120&&dist> -970&&lateral(car)<240&&!rig.air)v.give=1.6;
+  let blocked=Infinity,clear=true;
+  const shift=Math.min(104,v.room);
+  function obstacle(o){
+    const d=ahead(o);
+    if(d>0&&d<490&&lateral(o)<70)blocked=Math.min(blocked,d);
+    if(d> -200&&d<460&&Math.abs(o[side]-v.lane-edge*shift)<70)clear=false
+  }
+  if(!rig.air){
+    obstacle(car);
+    if(dist>0&&dist<310&&lateral(car)<70&&speed<15)desired=0
+  }
+  for(let q of city.traffic){
+    if(q===v||Math.abs(q.x-v.x)>600||Math.abs(q.y-v.y)>600)continue;
+    obstacle(q);
+    if(v.cross&&!q.cross&&ahead(q)>126&&ahead(q)<280&&lateral(q)<208)desired=0
+  }
+  for(let p of city.cops)obstacle(p);
+  for(let p of city.radars)if(p.ready<=time)obstacle(p);
+  const row=Math.floor(v.y/300);
+  for(let i=row-2;i<=row+2;i++)for(let o of city.props.get(i)||[])if(!o.broken)obstacle(o);
+  if(blocked<440){
+    if(clear&&shift>=85)v.change=2.7;
+    else desired=Math.min(desired,Math.max(0,(blocked-168)*.74))
+  }
+  if(v.change>0&&clear)offset=shift;
+  if(v.give>0){
+    // Leave the outer lane free when the taxi is already hugging the kerb.
+    offset=(car[side]-v.lane)*edge>58?0:v.room;
+    desired*=.73
+  }
+  if(v.cross&&alert&&dist>145&&dist<450&&lateral(car)<585)desired=0;
+  v.goal=v.lane+offset*edge;
+  if(!v.cross&&v.lane<850&&v.y< -6110&&v.y> -7770)v.goal=v.dir===1?585:741;
+  v.desired=desired
+}
+function collideVehicle(v){
+  if(v.spinTime>0||rig.air||distance(car,v)>196)return;
+  for(let a of [-54,0,54])for(let b of [-39,0,v.truck?58:39]){
+    const dx=v.x+sin(v.a)*b-car.x-sin(car.a)*a,dy=v.y-cos(v.a)*b-car.y+cos(car.a)*a;
+    const d=hypot(dx,dy);
+    if(d>=67)continue;
+    const nx=d?dx/d:1,ny=d?dy/d:0;
+    const vx=car.vx-sin(v.a)*v.v,vy=car.vy+cos(v.a)*v.v;
+    const impulse=clamp((vx*nx+vy*ny)*.67,85,730);
+    const mass=v.truck?1.4:1;
+    v.x+=nx*(69-d);v.y+=ny*(69-d);
+    v.dx=(nx*impulse+vx*.29)/mass;v.dy=(ny*impulse+vy*.29)/mass;
+    v.spinTime=1.25;v.spin=clamp((vy*nx-vx*ny)*.011,-6,6);
+    const transfer=speed<5&&impulse<150?0:.65;
+    car.vx-=nx*impulse*transfer;car.vy-=ny*impulse*transfer;
+    v.v*=.35;
+    if(impulse>140)impact();else effect('crash');
+    for(let k=0;k<23;k++){
+      emit(car.x+sin(car.a)*a+nx*34,car.y-cos(car.a)*a+ny*34,k%2?'#ff9b12':'#fff79d');
+      const p=bits[bits.length-1];p.spark=true;p.life=.18+Math.random()*.32;p.vx*=2;p.vy*=2
+    }
+    return
+  }
 }
 function trafficStep(dt){
   for(const v of city.traffic){
-    if(v.cross){
-      if(v.give<=0)v.x+=v.v*v.dir*dt;
-      if(v.x>5050)v.x=450;
-      if(v.x<450)v.x=5050;
-      if((car.race||city.flash>0||city.siren)&&distance(v,car)<500&&(car.x-v.x)*v.dir>160)v.give=.5;
-    }else v.y+=v.v*v.dir*dt;
-    const north=v.lane<850?-20500:-4580;
-    if(v.y>4400)v.y=north;
-    if(v.y<north)v.y=4400;
-    const d=distance(car,v);
-    if(!v.cross&&d<760&&Math.abs(car.x-v.x)<175&&(city.flash>0||city.siren||car.race))v.give=2.2;
-    v.give-=dt;
-    if(!v.cross)v.x+=(v.lane-(v.give>0?v.dir*(v.lane<850?150:60):0)-v.x)*dt*9;
-    if(d<220&&time-city.hornAt>1.8){city.hornAt=time;effect('horn')}
-    if(d<(v.cross?100:125)&&(v.cross||Math.abs(v.x-car.x)<62)&&time-city.impactAt>.85){
-      if(Math.abs(car.vy-(v.cross?0:v.dir*v.v))>205||Math.abs(car.vx)>180)impact();
-      car.vx*=.82;car.vy*=.82;v.give=1.6;
-      v.x+=v.x>car.x?42:-42
+    const axis=v.cross?'x':'y',side=v.cross?'y':'x';
+    v.give-=dt;v.change-=dt;v.next-=dt;
+    if(v.spinTime>0){
+      v.spinTime-=dt;v.a+=v.spin*dt;
+      v.x+=v.dx*dt;v.y+=v.dy*dt;
+      v.dx*=1-dt*3;v.dy*=1-dt*3;v.spin*=1-dt*2;
+      if(v.spinTime<=0)v.next=0;
+      continue
     }
+    if(v.next<=0){plan(v);v.next=.1}
+    v.v+=clamp(v.desired-v.v,-320*dt,116*dt);
+    const move=clamp((v.goal-v[side])*5,-238,238);
+    v[side]+=move*dt;v[axis]+=v.dir*v.v*dt;
+    const heading=v.base+(v.cross?v.dir:-v.dir)*clamp(move*.0013,-.28,.28);
+    v.a+=Math.atan2(sin(heading-v.a),cos(heading-v.a))*dt*8;
+    const min=v.cross?430:v.lane<850?-20500:-4580,max=v.cross?5040:4400;
+    if(v[axis]>max||v[axis]<min)v[axis]=v.dir>0?min:max;
+    if(distance(car,v)<218&&time-city.hornAt>1.8&&!rig.air){city.hornAt=time;effect('horn')}
+    collideVehicle(v)
   }
 }
 function wreck(p){
@@ -248,7 +335,7 @@ function pursuit(dt){
     p.a+=clamp(turn,-dt*1.65,dt*1.65);
     p.v+=clamp((d<270?390:910)-p.v,-220*dt,305*dt);
     p.x+=sin(p.a)*p.v*dt;p.y-=cos(p.a)*p.v*dt;
-    if(d<123&&time-city.impactAt>.85){
+    if(!rig.air&&d<123&&time-city.impactAt>.85){
       impact();car.vx*=.74;car.vy*=.74;wreck(p)
     }
     if(p.x<270||p.x>5120||blocks.some(b=>p.y>b.y-34&&p.y<b.y+b.h+34&&p.x>b.x-34&&p.x<b.x+b.w+34))wreck(p);
@@ -271,6 +358,11 @@ function cityStep(dt){
       if(Math.abs(car.vx)>245)impact();
       car.x=x;car.vx*=-.28
     }
+  }
+  if(!rig.air&&car.y< -6750&&car.y> -7410&&car.x<584){
+    if(car.y> -7080){car.y=-6749;car.vy=Math.abs(car.vy)*.18}
+    else {car.y=-7411;car.vy=-Math.abs(car.vy)*.18}
+    rig.kick=6
   }
   trafficStep(dt);pursuit(dt);orders(dt)
 }
@@ -381,8 +473,8 @@ function portrait(id,panic){
   }
 }
 function cameraCard(){
-  at(33,259,-.046,()=>{
-    box(4,6,244,171,shade,5);box(0,0,244,171,'#fff6df',5);
+  at(33,230,-.046,()=>{
+    c.scale(.72,.72);box(4,6,244,171,shade,5);box(0,0,244,171,'#fff6df',5);
     box(8,8,228,108,'#67727a');box(28,8,6,108,'#ddd');box(209,8,6,108,'#ddd');
     box(47,20,150,96,'#e1e4e6',23);box(57,36,130,54,'#2a3845',12);
     box(99,14,46,22,'white',4);label('TAXI',122,30,15,ink);
@@ -430,9 +522,254 @@ function cityHud(){
     label('Остановись в жёлтом круге   •   '+meters+' м',640,76,15)
   }
   box(24,452,226,32,panel,9);
-  label('F  Фары    H  Сирена'+(city.siren?'  ВКЛ':''),137,473,14,city.siren?yellow:'white');
+  label('F Фары   H Сирена   M Карта',137,473,13,city.siren?yellow:'white');
   if(city.photo>0)cameraCard();
   if(city.cops.some(p=>!p.dead)){
     box(884,24,188,47,sin(time*10)>0?'#ab2a32':'#185099',10);label('ПОЛИЦИЯ',978,54,18)
   }
+}
+
+// The same centre lines drive the artwork, navigation and tyre surfaces.
+const alley=y=>1915+84*Math.sin(y/145);
+const hillRoad=y=>2340+700*Math.sin((y-4500)/287);
+const mountain=y=>4090+440*Math.sin((y-4500)/336);
+const stairs=[-1260,-360,540,1440];
+const jumps=[
+  {x:449,y:-6520,w:185,h:138,min:119,duration:1.55,angle:0},
+  {x:4100,y:2670,w:265,h:165,min:86,duration:1.18,angle:Math.PI},
+  {x:1480,y:5940,w:206,h:135,min:90,duration:1.38,angle:Math.PI}
+];
+function launchPad(p){
+  if(onSteps(p)&&Math.abs(p.x-1900)<62)return {duration:.68,min:53};
+  return jumps.find(j=>Math.abs(p.x-j.x)<j.w/2&&Math.abs(p.y-j.y)<j.h/2&&Math.cos(p.a-j.angle)>.48)
+}
+function onSteps(p){
+  return p.x>1600&&p.x<2200&&stairs.some(y=>Math.abs(y-p.y)<82)
+}
+function terrain(p){
+  if(onSteps(p))return 'steps';
+  if(p.y<4500)return 'road';
+  if(p.x>3440&&p.y>4820)return p.y>8180?'snow':'mud';
+  if(p.x<880)return 'sand';
+  if(p.y>5200&&p.y<8270&&p.x>1640&&Math.abs(p.x-hillRoad(p.y))>140)return 'mud';
+  return 'road'
+}
+function extendCity(){
+  for(let i=blocks.length-1;i>=0;i--){
+    const b=blocks[i];
+    if(b.y>4430||b.i===1&&b.j>=-2&&b.j<=1)blocks.splice(i,1)
+  }
+  for(const y of stairs){
+    for(let d=-240;d<240;d+=40){
+      if(d>=-80&&d<80)continue;
+      const x=alley(y+d+20);
+      blocks.push({x:1690,y:y+d,w:x-1772,h:40,special:true},
+        {x:x+82,y:y+d,w:2048-x,h:40,special:true})
+    }
+  }
+  blocks.push({x:2090,y:8610,w:438,h:616,special:true})
+}
+function ribbon(X,Y,curve,lo,hi,layers){
+  const first=Math.max(lo,Math.floor((Y-200)/10)*10),end=Math.min(hi,Y+850);
+  if(first>=end)return;
+  c.save();c.lineJoin='round';
+  for(let [width,color,dash] of layers){
+    c.beginPath();c.setLineDash(dash?[29,32]:[]);
+    for(let y=first;y<=end;y+=10)c.lineTo(curve(y),y);
+    c.strokeStyle=color;c.lineWidth=width;c.stroke()
+  }
+  c.restore()
+}
+function placeSign(x,y,name,w=226){
+  box(x-w/2,y-22,w,44,'#e6f4f3',6);box(x-w/2+3,y-19,w-6,38,'#0c5386',5);
+  label(name,x,y+6,17)
+}
+function panier(X,Y){
+  if(X>2230||X+640<1540||Y>1950||Y+640< -1690)return;
+  ribbon(X,Y,alley,-1700,1940,[[175,'#ebe1ce'],[145,'#89786a']]);
+  for(let y=Math.max(-1696,Y);y<Math.min(1940,Y+640);y+=16){
+    for(let i=-3;i<3;i++)box(alley(y)+i*21+(y%32?6:0),y,20,15,i%2?'#b7a89c':'#b0a093',3)
+  }
+  for(const y of stairs){
+    for(let k=0;k<30;k++){
+      const x=1598+20*k;
+      box(x,y-78,20,156,'#897a6a');box(x,y-78,15,156,'#e5d4b8');box(x,y-78,4,156,'#fff6dc')
+    }
+    for(let s of [-1,1]){
+      box(1598,y+s*75,600,7,'#59493c');
+      for(let d=0;d<148;d+=8){
+        const h=y+s*(90+d),x=alley(h);
+        for(let [left,w] of [[1690,x-1772],[x+82,2048-x]]){
+          box(left,h,w,8,s<0?'#d27850':'#b94e39');box(left,h,w,2,'#f8ab76');
+          for(let k=3;k<w;k+=12)box(left+k,h,2,8,'#82362366')
+        }
+      }
+      const h=y+s*143,x=alley(h);
+      path('#493732',[x-97,h-20,x,h+3,x+97,h-20],2);
+      for(let i=-3;i<=3;i++)at(x+i*23,h+2-Math.abs(i)*5,i*.06,()=>{
+        path(['#fff9e2','#289ab8','#ffbc32','#f3eee1','#dd5854','#eceeff','#84c482'][i+3],
+          [-6,0,-12,4,-10,11,-7,9,-7,25,7,25,7,9,10,11,12,4,6,0]);
+        box(-6,-3,2,6,'#604633')
+      })
+    }
+  }
+  placeSign(1890,1850,'LE PANIER  •  ↑')
+}
+function basilica(){
+  at(2310,8920,0,()=>{
+    dot(0,0,550,'#546a37');dot(0,0,480,'#8e9b64');
+    for(let i=0;i<32;i++)at(0,0,i*PI/16,()=>{
+      box(-41,412,82,28,'#e7d8b2');dot(0,425,6,ink)
+    });
+    box(-298,-378,596,762,'#dcc6a0',80);
+    box(-180,-268,443,602,'#58423677',70);
+    for(let [x,y,w,h] of [[-148,-305,296,610],[-218,-95,436,206]]){
+      box(x,y,w,h,'#603e30',12);
+      for(let i=0;i<h-10;i+=16)box(x+6,y+i+5,w-12,15,i%32?'#f7e3c2':'#9e5746')
+    }
+    box(-117,-271,234,558,'#bc6843');
+    for(let i=-100;i<110;i+=19)box(i,-269,5,542,'#843b33');
+    for(let y of [-187,0,190]){
+      dot(8,y+12,101,shade);dot(0,y,96,'#fff2cd');dot(0,y,85,'#277c7c');
+      for(let i=0;i<16;i++)at(0,y,i*PI/8,()=>path('#65a397',[0,0,-8,-83,9,-83]));
+      dot(0,y,33,'#f1b948');dot(-7,y-7,20,'#ffe389')
+    }
+    box(-6,-238,12,103,'#ffec93');box(-30,-213,60,10,'#ffec93');
+    placeSign(0,-389,'NOTRE-DAME DE LA GARDE',310);
+    placeSign(0,378,'BELVÉDÈRE   •   149 m')
+  })
+}
+function south(X,Y){
+  if(Y+640<4500)return;
+  c.save();c.beginPath();c.rect(230,4500,5100,7400);c.clip();
+  box(230,4500,5100,7400,'#94a967');
+  box(230,4500,738,7400,'#f4cd78');
+  box(3430,4500,1800,7400,'#8b765d');
+  box(3430,8180,1800,3620,'#c7dee5');
+  for(let k=0;k<660;k++){
+    const x=X+rand()*640,y=Y+rand()*640;
+    dot(x,y,rand()*(x>3440?9:3),k%2?'#fffee52b':'#403a2725')
+  }
+  for(let y=Math.floor(Y/200)*200-200;y<Y+920;y+=200){
+    for(let x of [288,845])palmSprite(x,y);
+    for(let i=0;i<4;i++)at(434+i%2*190,y+(i>>1)*89,.18,()=>{
+      box(0,0,31,66,i%2?'#14a3be':'#e6653b',5);
+      box(0,12,31,5,'#fff1c4');box(0,52,31,5,'#fff1c4')
+    });
+    for(let x of [3500,4680,4910])at(x,y,0,()=>{
+      path('#584f4d',[-89,42,0,-92,91,42]);path('#74665f',[-89,42,0,-92,17,42]);
+      path('#f7ffff',[-41,-31,0,-92,46,-22,14,-38,-5,-19])
+    })
+  }
+  const layers=[[266,'#e7ce9a'],[240,'#5e6267'],[5,'#fff8df',1]];
+  ribbon(X,Y,hillRoad,4480,8510,layers);
+  ribbon(X,Y,mountain,4500,11700,[[310,'#776455'],[270,'#b18762'],[167,'#8c664f']]);
+  if(Y+640>8180)ribbon(X,Y,mountain,8180,11700,[[296,'#a1b6c8'],[268,'#f4f9ff'],[150,'#d7e5f2']]);
+  box(990,4500,670,7400,'#555c69');
+  for(let x of [1008,1638])box(x,4500,6,7400,'#ffe5ac');
+  for(let y=4500;y<11700;y+=88)box(1318,y,6,44,'#faf1d4');
+  if(X<3450&&X+640>1600){
+    for(let i=0;i<36;i++){
+      const x=X+rand()*640,y=Y+rand()*640;
+      if(Math.abs(x-hillRoad(y))<380||x<1720||x>3400||y>8270)continue;
+      dot(x+8,y+9,26,shade);dot(x,y,25,'#355d3b');dot(x-4,y-4,19,'#507a42');dot(x-8,y-9,11,'#729549')
+    }
+  }
+  if(Y>7210&&X<3020&&X+640>1700)basilica();
+  placeSign(600,4740,'PLAGES DU PRADO');
+  placeSign(2400,4700,'NOTRE-DAME  ↓');
+  placeSign(4130,4810,'PISTE DES MASSIFS');
+  placeSign(4270,8240,'NEIGE   •   G');
+  c.restore()
+}
+function landscape(X,Y){
+  panier(X,Y);south(X,Y);
+  if(X<1100&&Y< -4800&&Y> -9200){
+    box(220,-7410,1150,660,'#0696b2');
+    for(let y=-7400;y< -6760;y+=29)for(let x=240;x<1350;x+=77)box(x+y%38,y,39,3,'#50cbd4');
+    box(548,-7430,247,720,'#18344699');
+    box(550,-7430,210,720,'#4e5768');
+    for(let y=-7430;y< -6710;y+=58)box(650,y,5,31,'white');
+    for(let x of [330,544,755])for(let y=-8500;y< -5010;y+=55){
+      if(x===330&&y< -6750&&y> -7450)continue;
+      box(x,y,10,55,'#40505d');box(x,y,8,36,'#d6f1ee')
+    }
+    placeSign(521,-5520,'↖  SAUT   |   A55  ↑');
+  }
+  if(X<900&&Y< -8900&&Y> -12800){
+    for(let y=-11900;y< -9560;y+=94)for(let s of [-1,1])at(550+s*211,y,0,()=>{
+      c.shadowBlur=24;c.shadowColor=s<0?'#30ddff':'#fa36c3';
+      box(-8,-34,16,75,c.shadowColor,4);box(-3,-34,6,75,'white');
+      path(c.shadowColor,[-s*53,32,-s*28,0,-s*53,-32],5)
+    })
+  }
+  if(X<4590&&X+640>3700&&Y<3120&&Y+640>2390){
+    for(let x of [3875,4318])for(let y of [2470,2580,2690,2800]){
+      box(x-20,y,40,92,'#ffefe2');
+      for(let d=0;d<80;d+=30)box(x-20,y+d,40,14,'#dc4c28')
+    }
+    placeSign(4480,2720,'CHANTIER   •   SAUT')
+  }
+  for(let j of jumps)at(j.x,j.y,j.angle,()=>{
+    box(-j.w/2,-j.h/2,j.w,j.h,'#252938');
+    for(let y=-j.h/2;y<j.h/2;y+=12)box(-j.w/2,y,j.w,5,'#555d6c');
+    for(let y of [-30,5,40])path('#ffcd27',[-j.w*.37,y,0,y-23,j.w*.37,y],12);
+    for(let s of [-1,1])box(s*j.w/2-5,-j.h/2,10,j.h,'#ff713a')
+  })
+}
+function mapDetail(scale){
+  for(let j of jumps){
+    if(distance(car,j)<1390)at((j.x-car.x)*scale,(j.y-car.y)*scale,j.angle,()=>path('#ff6709',[-6,5,0,-7,6,5]))
+  }
+  if(car.y<2900)return;
+  at(-car.x*scale,-car.y*scale,0,()=>{
+    c.scale(scale,scale);
+    box(230,4500,5000,7200,'#829761');box(230,4500,740,7200,'#ebc273');
+    box(990,4500,670,7200,'#c2c7bd');box(3430,8180,1800,3600,'#e0edf5');
+    for(let fn of [hillRoad,mountain]){
+      const coords=[];
+      for(let y=4500;y<(fn===hillRoad?8500:11700);y+=40)coords.push(fn(y),y);
+      path('#e8dbc8',coords,175)
+    }
+    dot(2310,8920,240,'#e69a4c')
+  })
+}
+
+// Schematic city map. The airport corridor is compressed so the old town stays legible.
+function overview(){
+  const X=x=>330+x*.094,Y=y=>y< -4500?218+(y+4500)*.009:218+(y+4500)*.026;
+  box(0,0,1280,720,'#070e1bcc');
+  box(110,34,1060,650,'#0c192a',22);
+  box(134,58,725,603,'#0c6484',12);
+  box(352,58,507,603,'#334556');
+  for(let [x,w] of roads)box(X(x-w/2),218,w*.094,234,'#7c909c');
+  for(let y=-4410;y<4500;y+=900)box(362,Y(y)-3,450,6,'#7c909c');
+  box(358,68,34,154,'#7c909c');
+  box(352,452,507,209,'#607e52');box(352,452,65,209,'#e6bb65');
+  box(423,452,58,209,'#899aa7');box(652,452,207,209,'#925f41');box(652,548,207,113,'#bbd7df');
+  for(let f of [hillRoad,mountain]){
+    let pts=[];
+    for(let y=4500;y<(f===hillRoad?8600:11700);y+=50)pts.push(X(f(y)),Y(y));
+    path('#f3e7d2',pts,6)
+  }
+  for(let [x,y,t] of [[151,88,'АЭРОПОРТ'],[151,161,'НЕОНОВЫЙ ТОННЕЛЬ'],[151,207,'РАЗВОДНОЙ МОСТ'],[151,348,'СТАРЫЙ ПОРТ'],[151,471,'ПРАДО'],[151,526,'ТРАМПЛИН'],[511,278,'ЛЕ-ПАНЬЕ'],[647,355,'СТРОЙКА'],[493,606,'БАЗИЛИКА'],[682,496,'ГРЯЗЬ'],[680,603,'СНЕГ']]){
+    box(x-6,y-17,t.length*10+12,23,'#0b172cde',5);
+    label(t,x,y,13,'white','bold','left')
+  }
+  for(let j of jobs)dot(X(j.x),Y(j.y),6,yellow);
+  for(let j of jumps)at(X(j.x),Y(j.y),j.angle,()=>path('#ff8639',[-10,7,0,-10,10,7]));
+  if(city.ride)dot(X(city.ride.dest.x),Y(city.ride.dest.y),9,'#41fca5');
+  at(X(car.x),Y(car.y),car.a,()=>{
+    dot(0,0,16,ink);path('#4addff',[-9,9,0,-13,9,9,0,5])
+  });
+  label('МАРСЕЛЬ',892,102,31,yellow,'italic 900','left');
+  label('СХЕМА МАРШРУТОВ',893,126,14,'#adc6d0','bold','left');
+  for(let [i,t] of ['Вы здесь','Клиент','Трамплин','Цель заказа'].entries()){
+    dot(903,176+i*36,6,['#4addff',yellow,'#ff8639','#41fca5'][i]);label(t,922,182+i*36,16,'white','bold','left')
+  }
+  for(let [i,t] of ['E  •  Трансформация','N / Alt  •  Держать с газом','G  •  Гусеницы','Пробел  •  Парашют в полёте'].entries())label(t,892,365+i*33,15,'white','bold','left');
+  label('Мост на шоссе A55',892,516,17,yellow,'bold','left');
+  label('Слева — прыжок от 120 км/ч',892,542,15,'white','bold','left');
+  label('Справа — проезд в аэропорт',892,568,15,'white','bold','left');
+  label('M / Esc    Вернуться',892,632,19,'#63def9','bold','left')
 }
