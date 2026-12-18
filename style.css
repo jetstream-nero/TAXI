@@ -1,0 +1,10 @@
+* {box-sizing:border-box}
+body {margin:0; overflow:hidden; background:#0b1520; display:grid; place-items:center; height:100dvh}
+main {position:relative; width:min(100vw,177.77778dvh); aspect-ratio:16/9}
+canvas {display:block; width:100%; height:100%}
+button {position:absolute; background:transparent; border:none; cursor:pointer; padding:0; border-radius:10px; top:3.33%; width:3.75%; height:6.67%}
+button:hover {background:#ffffff26}
+button:focus-visible {outline:3px solid white}
+#full {right:1.875%}
+#sound {right:6.4%}
+#mode {top:83.33%; left:39.06%; width:21.88%; height:7.22%}
